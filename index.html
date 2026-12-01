@@ -751,7 +751,7 @@ const empty=text=>`<div class="ad-empty">${text}</div>`;
 const statusTag=s=>`<span class="ad-tag ${s==='Pendente'?'ad-tag--warn':s==='Cancelado'?'ad-tag--red':s==='Enviado'?'ad-tag--blue':''}">${e(s)}</span>`;
 const num=n=>Number(n||0).toLocaleString('pt-BR');
 const availability=p=>p.stock===null||p.stock===undefined?'Sob consulta':p.stock===0?'Esgotado':`${p.stock} ${p.stock===1?'disponível':'disponíveis'}`;
-const fullImage=p=>p.image||PRODUCTS.find(x=>x.id===p.id)?.image||'';
+const fullImage=p=>p.active===false&&p.has_image&&p.image?.startsWith('https://')?emptyCover:p.image||PRODUCTS.find(x=>x.id===p.id)?.image||'';
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/,'$1-$2-$3-$4-$5');
 document.querySelector('footer').insertAdjacentHTML('beforeend',`<button class="admin-pencil" id="admin-entry" aria-label="Acesso administrativo" title="Administração">${ic('edit')}</button>`);
 document.body.insertAdjacentHTML('beforeend',`
@@ -812,7 +812,7 @@ async function refresh(){
 }
 async function refreshPanel(){
  if(D.demo){renderAdmin();return;}
- D.data=await request('snapshot');lastFullSync=Date.now();renderAdmin();syncStore(D.data.products,D.data.settings);
+ D.data=await request('snapshot',{compact_admin:true});lastFullSync=Date.now();renderAdmin();syncStore(D.data.products,D.data.settings);
  document.getElementById('ad-connection').textContent='Dados sincronizados · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
 }
 document.getElementById('admin-entry').addEventListener('click',()=>{if(D.token||D.demo){if(D.data)renderAdmin();else document.getElementById('ad-main').innerHTML='<div class="ad-note" role="status">Carregando os dados do painel…</div>';openDialog(document.getElementById('admin-panel'));if(!D.demo)refresh().catch(err=>toast(err.message));}else openDialog(document.getElementById('admin-login'));});
@@ -823,13 +823,13 @@ document.getElementById('ad-login-form').addEventListener('submit',async ev=>{
  b.disabled=true;err.textContent='';b.textContent='Conectando com segurança…';
  try{
   const credentials=Object.fromEntries(new FormData(f));credentials.username=credentials.username.trim().toLowerCase();
-  const data=await request('login',credentials);
+  const data=await request('login',{...credentials,compact_admin:true});
   if(typeof data.token!=='string'||!/^[a-f0-9]{64}$/i.test(data.token))throw Error('Não foi possível confirmar sua sessão. Tente novamente.');
   D.token=data.token;D.demo=false;b.textContent='Abrindo seu painel…';
   if(data.store&&Array.isArray(data.store.products)&&Array.isArray(data.store.orders)&&data.store.settings){
    D.data=data.store;renderAdmin();syncStore(D.data.products,D.data.settings);document.getElementById('ad-connection').textContent='Conectado com segurança';
   }else await refresh();
-  saveSession(D.token);f.reset();document.getElementById('admin-login').close();openDialog(document.getElementById('admin-panel'));
+  lastFullSync=Date.now();saveSession(D.token);f.reset();document.getElementById('admin-login').close();openDialog(document.getElementById('admin-panel'));
  }catch(error){D.token='';D.data=null;saveSession('');err.textContent=error.message;}
  finally{loginPending=false;b.disabled=false;b.innerHTML=original;}
 });
@@ -899,10 +899,16 @@ async function setProductVisibility(id,active){
 
 function resetOrderFilters(){D.period='all';D.query='';D.status='Todos';D.from='';D.to='';}
 async function refreshOrders(){
- if(D.demo||!D.token)return;if(!D.data)return refresh();if(ordersRefresh)return ordersRefresh;
- ordersRefresh=(async()=>{const session=D.token,before=new Set(D.data.orders.map(o=>o.id)),data=await request('snapshot');if(D.token!==session||!D.data)return;if(!Array.isArray(data.orders))throw Error('Não foi possível atualizar os pedidos.');D.data.orders=data.orders;D.data.receivables=data.receivables||[];D.data.expenses=data.expenses||[];
+ if(D.demo||!D.token)return;if(!D.data)return refresh();if(panelRefresh)return panelRefresh;if(ordersRefresh)return ordersRefresh;
+ ordersRefresh=(async()=>{
+ const session=D.token,previous=D.data,before=new Set(previous.orders.map(o=>o.id));
+ const data=await request('snapshot',{panel_section:'financial'});
+ if(D.token!==session||D.data!==previous||panelRefresh)return;
+ if(!Array.isArray(data.orders))throw Error('Não foi possível atualizar os pedidos.');
+ const changed=JSON.stringify([previous.orders,previous.receivables||[],previous.expenses||[]])!==JSON.stringify([data.orders,data.receivables||[],data.expenses||[]]);
+ D.data.orders=data.orders;D.data.receivables=data.receivables||[];D.data.expenses=data.expenses||[];
  const count=data.orders.filter(o=>!before.has(o.id)).length;
- if(['orders','overview','finance','clients','receivables','expenses'].includes(D.tab))renderAdmin();else renderOrderBadge();
+ if(changed&&['orders','overview','finance','clients','receivables','expenses'].includes(D.tab))renderAdmin();else if(changed)renderOrderBadge();
  document.getElementById('ad-connection').textContent='Pedidos sincronizados · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
  if(count)toast(`${count} novo(s) pedido(s) recebido(s).`);
  })().finally(()=>ordersRefresh=null);return ordersRefresh;
@@ -965,11 +971,22 @@ function demoMutation(action,p){const db=D.data;
  return{ok:true};
 }
 function availableCategories(){const names=[],seen=new Set();for(const value of [...(D.data.settings.categories||[]),...D.data.products.map(p=>p.category)]){const name=String(value||'').trim(),key=normalize(name);if(name&&!seen.has(key)){seen.add(key);names.push(name);}}return names;}
-async function editProduct(id){const p=D.data.products.find(p=>p.id===id);if(p?.image?.startsWith('https://')&&p.image.includes('?image=')){toast('Abrindo fotos da peça…');p.image=await fetchGallerySource(p.image);}const body=`${field('Nome da peça','name',p?.name||'','text','maxlength="180" required')}<div class="ad-two">${field('Preço de venda (R$)','price',p?originalPrice(p):'','number','min="0.01" max="1000000" step="0.01" required')}${field('Desconto (%)','discount',discountPercent(p||{}),'number','min="0" max="99" step="0.01" required')}</div>${select('Categoria','category',availableCategories(),p?.category||availableCategories()[0]||'')}<label class="ad-field">Descrição (exibida apenas ao abrir a peça)<textarea name="description" rows="4" maxlength="10000" required>${e(p?.description||'')}</textarea></label>${field('Condições de parcelamento (opcional)','installments',p?.installments||'')}<label class="ad-field">Fotos da peça<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" multiple><small>Até 6 fotos por peça em JPG, PNG ou WebP.</small></label><div class="ad-photo-paste"><button type="button" class="ad-btn ad-btn--light" id="ad-paste-photo" aria-describedby="ad-paste-status">Colar foto</button><small id="ad-paste-status" role="status">Use Ctrl+V ou ⌘+V para acrescentar fotos.</small></div><ul id="ad-gallery-list" class="ad-gallery-list" aria-label="Fotos selecionadas"></ul><label class="ad-check"><input name="active" type="checkbox" ${p?.active!==false?'checked':''}> Exibir no catálogo</label><label class="ad-check"><input name="moissanite" type="checkbox" ${p?.moissanite?'checked':''}> Peça com moissanite</label><p class="ad-note">O estoque é alterado na aba Estoque para manter o histórico de entradas e saídas.</p>`;
+async function editProduct(id){
+ const p=D.data.products.find(p=>p.id===id);
+ let existingImage=p?.image||'';
+ if(!D.demo&&p?.active===false&&p.has_image&&!existingImage.startsWith('data:')){
+  toast('Abrindo fotos da peça…');
+  const result=await request('snapshot',{panel_section:'product_photo',id:p.id});
+  existingImage=result.image||'';
+ }else if(existingImage.startsWith('https://')&&existingImage.includes('?image=')){
+  toast('Abrindo fotos da peça…');
+  existingImage=await fetchGallerySource(existingImage);
+ }
+ const body=`${field('Nome da peça','name',p?.name||'','text','maxlength="180" required')}<div class="ad-two">${field('Preço de venda (R$)','price',p?originalPrice(p):'','number','min="0.01" max="1000000" step="0.01" required')}${field('Desconto (%)','discount',discountPercent(p||{}),'number','min="0" max="99" step="0.01" required')}</div>${select('Categoria','category',availableCategories(),p?.category||availableCategories()[0]||'')}<label class="ad-field">Descrição (exibida apenas ao abrir a peça)<textarea name="description" rows="4" maxlength="10000" required>${e(p?.description||'')}</textarea></label>${field('Condições de parcelamento (opcional)','installments',p?.installments||'')}<label class="ad-field">Fotos da peça<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" multiple><small>Até 6 fotos por peça em JPG, PNG ou WebP.</small></label><div class="ad-photo-paste"><button type="button" class="ad-btn ad-btn--light" id="ad-paste-photo" aria-describedby="ad-paste-status">Colar foto</button><small id="ad-paste-status" role="status">Use Ctrl+V ou ⌘+V para acrescentar fotos.</small></div><ul id="ad-gallery-list" class="ad-gallery-list" aria-label="Fotos selecionadas"></ul><label class="ad-check"><input name="active" type="checkbox" ${p?.active!==false?'checked':''}> Exibir no catálogo</label><label class="ad-check"><input name="moissanite" type="checkbox" ${p?.moissanite?'checked':''}> Peça com moissanite</label><p class="ad-note">O estoque é alterado na aba Estoque para manter o histórico de entradas e saídas.</p>`;
  let gallery;
  const productId=p?.id||'peca-'+uid();
- editor(p?'Editar peça':'Nova peça',body,async(values,form)=>{const data={name:values.name.trim(),original_price:Number(values.price),discount:Number(values.discount),price:discountedPrice(values.price,values.discount),category:values.category.trim(),description:values.description,installments:values.installments,moissanite:form.elements.moissanite.checked,color:p?.color||''};if(!p||gallery.changed)data.image=await gallery.image();else if(p.image?.startsWith('data:'))data.image=p.image;await mutate('product',{id:productId,data,cost:p?.cost||0,active:form.elements.active.checked,version:p?.version});});
- gallery=bindProductGallery(document.getElementById('ad-edit-form'),p?.image||(p&&PRODUCTS.find(product=>product.id===p.id)?.image));
+ editor(p?'Editar peça':'Nova peça',body,async(values,form)=>{const data={name:values.name.trim(),original_price:Number(values.price),discount:Number(values.discount),price:discountedPrice(values.price,values.discount),category:values.category.trim(),description:values.description,installments:values.installments,moissanite:form.elements.moissanite.checked,color:p?.color||''};if(!p||gallery.changed)data.image=await gallery.image();await mutate('product',{id:productId,data,cost:p?.cost||0,active:form.elements.active.checked,version:p?.version});});
+ gallery=bindProductGallery(document.getElementById('ad-edit-form'),existingImage||(p&&PRODUCTS.find(product=>product.id===p.id)?.image));
 }
 function bindProductGallery(form,initialImage){
  const picker=form.elements.photo, paste=form.querySelector('#ad-paste-photo');
@@ -1116,7 +1133,7 @@ function exportCashCSV(){const cell=x=>'"'+String(x??'').replace(/^[=+@\-\t\r]/,
 function exportCSV(){if(D.tab==='finance'){exportCashCSV();return;}const cell=x=>'"'+String(x??'').replace(/^[=+@\-\t\r]/,"'$&").replace(/"/g,'""')+'"';const value=c=>(c/100).toFixed(2).replace('.',',');const rows=[['Pedido','Data','Cliente','Telefone','Status','Pagamento','Total bruto R$','Líquido a receber R$','Líquido recebido R$','Saldo líquido R$','Taxas / ajustes R$','Parcelas','Parcelas recebidas'],...periodOrders().map(o=>{const pay=PM.totals(o);return[o.number,new Date(o.created_at).toLocaleString('pt-BR'),o.customer.name,o.customer.phone,o.status,o.refunded?'Estornado':o.paid?'Recebido':'A receber',value(o.total+(o.payment_plan?.extra_amount||0)),value(pay.net),value(pay.received),value(pay.pending),value(pay.fees),pay.count,pay.paidCount];})];download('delicata-vendas-'+nowDate()+'.csv','\ufeff'+rows.map(r=>r.map(cell).join(';')).join('\r\n'),'text/csv;charset=utf-8');}
 document.addEventListener('click',async ev=>{
  const monthButton=ev.target.closest('[data-money-month]');if(monthButton){const kind=monthButton.dataset.kind,month=D[kind+'Month']||nowDate().slice(0,7);D[kind+'Month']=monthButton.dataset.moneyMonth==='today'?nowDate().slice(0,7):PM.addMonths(month+'-01',monthButton.dataset.moneyMonth==='next'?1:-1).slice(0,7);renderAdmin();return;}
- const tab=ev.target.closest('[data-tab]');if(tab){D.tab=tab.dataset.tab;D.query='';D.status='Todos';if(D.tab==='orders')resetOrderFilters();renderAdmin();if(D.tab==='orders'&&!D.demo)refreshOrders().catch(error=>toast(error.message));return;}
+ const tab=ev.target.closest('[data-tab]');if(tab){D.tab=tab.dataset.tab;D.query='';D.status='Todos';if(D.tab==='orders')resetOrderFilters();renderAdmin();if(!D.demo&&['orders','overview','finance','clients','receivables','expenses'].includes(D.tab))refreshOrders().catch(error=>toast(error.message));return;}
  const period=ev.target.closest('[data-period]');if(period){D.period=period.dataset.period;renderAdmin();return;}
  const b=ev.target.closest('[data-ad]');if(!b)return;const action=b.dataset.ad,id=b.dataset.id;
  try{
@@ -1137,7 +1154,7 @@ document.addEventListener('click',async ev=>{
   else if(action==='orders-clear'){resetOrderFilters();renderAdmin();}
   else if(action==='expense-delete'&&confirm('Excluir esta despesa?')){const x=D.data.expenses.find(x=>x.id===id);await mutate('expense_delete',{id,version:x.version});document.getElementById('ad-editor').close();await refresh();}
   else if(action==='editor-close')document.getElementById('ad-editor').close();
-  else if(action==='export-json')download('delicata-dados-'+nowDate()+'.json',JSON.stringify({...D.data,exported_at:new Date().toISOString()},null,2),'application/json');
+  else if(action==='export-json'){b.disabled=true;const data=D.demo?D.data:await request('snapshot');download('delicata-dados-'+nowDate()+'.json',JSON.stringify({...data,exported_at:new Date().toISOString()},null,2),'application/json');}
   else if(action==='export-csv')exportCSV();
  }catch(error){toast(error.message);}finally{b.disabled=false;}
 });
