@@ -600,10 +600,10 @@ function publicCatalog(products,settings){
 
 let initialSettings=INITIAL_CATALOG.settings;
 function initialCatalog(){
- let data=INITIAL_CATALOG;try{const cached=JSON.parse(localStorage.getItem('delicata-public-catalog-v2'));if(cached&&cached.time>INITIAL_CATALOG.generated_at&&Date.now()-cached.time<86400000&&Array.isArray(cached.products)&&cached.products.length)data=cached;}catch{}
+ let data=INITIAL_CATALOG;try{const cached=JSON.parse(localStorage.getItem('delicata-public-catalog-v2'));if(cached&&cached.time>INITIAL_CATALOG.generated_at&&Date.now()-cached.time<86400000&&Array.isArray(cached.products))data=cached;}catch{}
  initialSettings=data.settings||INITIAL_CATALOG.settings;return data.products.map(catalogProduct);
 }
-function loadProducts(){state.products=initialCatalog();for(const id of selection.keys())if(!state.products.some(p=>p.id===id))selection.delete(id);renderSelection();startCarousel();hydrateCatalogImages();performance.mark('delicata-catalog-ready');const match=location.hash.match(/^#peca-([a-z0-9-]+)$/);if(match)showProduct(match[1]);}
+function loadProducts(){state.products=initialCatalog();renderSelection();startCarousel();hydrateCatalogImages();performance.mark('delicata-catalog-ready');const match=location.hash.match(/^#peca-([a-z0-9-]+)$/);if(match)showProduct(match[1]);}
 function cardMarkup(p, compact = false, eager = false) {
   return `<article class="card product-card"${compact ? '' : ` id="peca-${p.id}"`}><div class="card__img">${salePercent(p)?`<span class="store-discount">${salePercent(p)}% OFF</span>`:''}<button class="card-photo" data-product="${p.id}" aria-label="Ver detalhes de ${escapeHtml(p.name)}"><img data-cover="${p.id}" src="${cardImage(p)}" alt="${escapeHtml(p.name)}" width="680" height="990" loading="${eager ? 'eager' : 'lazy'}" fetchpriority="${eager ? 'high' : 'auto'}" decoding="async" draggable="false"></button><button class="favorite-button" data-favorite="${p.id}" aria-pressed="${favorites.has(p.id)}" aria-label="${favorites.has(p.id) ? 'Remover dos' : 'Adicionar aos'} favoritos: ${escapeHtml(p.name)}">${icon('heart')}</button></div><span class="cat-n">${escapeHtml(p.category)}</span><h3>${escapeHtml(p.name)}</h3><p class="price">${salePriceMarkup(p)}</p><span class="ad-product-availability">${p.stock==null?'Sob consulta':p.stock===0?'Esgotado':'Disponível'}</span><button class="btn btn--line add" data-add="${p.id}" ${p.stock===0?'disabled':''}>Adicionar à seleção</button></article>`;
 }
@@ -716,7 +716,7 @@ function addMonths(date,index){if(!validDate(date))throw Error('Escolha uma data
 const defaultId=()=>root.crypto.randomUUID();
 const paidNet=row=>(row.receipts||[]).reduce((s,p)=>s+p.net_amount,0);
 function normalizeRow(row){const receipts=Array.isArray(row.receipts)?clone(row.receipts):row.received?[{id:row.id,net_amount:row.net_amount,date:row.received_at}]:[];const sum=receipts.reduce((s,r)=>s+r.net_amount,0);return{...row,kind:row.kind==='entry'?'entry':'installment',receipts,received:row.net_amount===0?!!row.received:sum===row.net_amount,received_at:receipts.length?receipts.map(r=>r.date).sort().at(-1):null};}
-function fromOrder(order,id=defaultId){if(order.payment_plan?.installments?.length){const p=clone(order.payment_plan);return{...p,schema_version:2,extra_amount:p.extra_amount||0,extra_label:p.extra_label||'',gross_amount:order.total+(p.extra_amount||0),installments:p.installments.map(normalizeRow)};}const paid=!!order.paid,day=paid?dateOnly(order.created_at)||today():today();const row={id:id(),kind:'installment',amount:order.total,net_amount:order.total,due_date:day,received:paid,received_at:paid?day:null};return{schema_version:2,extra_amount:0,extra_label:'',gross_amount:order.total,net_amount:order.total,installments:[normalizeRow(row)]};}
+function fromOrder(order,id=defaultId,asOf=today()){if(order.payment_plan?.installments?.length){const p=clone(order.payment_plan);return{...p,schema_version:2,extra_amount:p.extra_amount||0,extra_label:p.extra_label||'',gross_amount:order.total+(p.extra_amount||0),installments:p.installments.map(normalizeRow)};}const paid=!!order.paid,day=paid?dateOnly(order.created_at)||asOf:asOf;const row={id:id(),kind:'installment',amount:order.total,net_amount:order.total,due_date:day,received:paid,received_at:paid?day:null};return{schema_version:2,extra_amount:0,extra_label:'',gross_amount:order.total,net_amount:order.total,installments:[normalizeRow(row)]};}
 function distribute(order,previous,{net=previous.net_amount,count=previous.installments.filter(r=>r.kind!=='entry').length,entry=previous.installments.find(r=>r.kind==='entry')?.amount||0,extra=previous.extra_amount||0,extra_label=previous.extra_label||'',firstDate=previous.installments[0]?.due_date||today()}={},id=defaultId){
  const gross=order.total+extra;if(!Number.isSafeInteger(gross)||gross<1||gross>MAX||!Number.isInteger(count)||count<0||count>36||entry<0||entry>gross||(!count&&entry!==gross)||count>gross-entry)throw Error('Confira entrada, extras e quantidade de parcelas.');if(!Number.isSafeInteger(net)||net<0||net>gross)throw Error('O líquido deve ficar entre zero e o total a cobrar.');
  const hasReceipts=previous.installments.some(r=>(r.receipts||[]).length);const oldRegular=previous.installments.filter(r=>r.kind!=='entry'),oldEntry=previous.installments.find(r=>r.kind==='entry');if(hasReceipts&&(count!==oldRegular.length||!!entry!==!!oldEntry))throw Error('Preserve a quantidade enquanto houver recebimentos. Corrija ou remova os recebimentos antes de redividir.');
@@ -764,7 +764,7 @@ function validate(order,plan,day=today()){
  const rows=plan.installments.map((raw,i)=>{const row=normalizeRow(raw);if(!UUID.test(row.id)||ids.has(row.id.toLowerCase()))throw Error('As parcelas precisam ter identificadores diferentes.');ids.add(row.id.toLowerCase());if(row.kind==='entry'){entries++;if(i!==0||entries>1)throw Error('A entrada deve ser a primeira parcela.');}if(!Number.isSafeInteger(row.amount)||row.amount<1||!Number.isSafeInteger(row.net_amount)||row.net_amount<0||row.net_amount>row.amount||!validDate(row.due_date))throw Error('Confira os valores e o vencimento de cada parcela.');if(row.receipts.length>100)throw Error('Limite de registros por parcela atingido.');for(const p of row.receipts){if(!UUID.test(p.id)||receiptIds.has(p.id.toLowerCase())||!Number.isSafeInteger(p.net_amount)||p.net_amount<0||(p.net_amount===0&&row.net_amount!==0)||!validDate(p.date)||p.date>day)throw Error('Confira valor e data de cada recebimento.');receiptIds.add(p.id.toLowerCase());}if(paidNet(row)>row.net_amount)throw Error('O recebido não pode superar o valor líquido da parcela.');grossSum+=row.amount;netSum+=row.net_amount;return row;});if(rows.filter(r=>r.kind!=='entry').length>36)throw Error('Use até 36 parcelas, além da entrada.');if(grossSum!==gross||netSum!==plan.net_amount)throw Error('A soma das parcelas deve fechar com o total a cobrar e o líquido.');return{schema_version:2,gross_amount:gross,extra_amount:extra,extra_label:String(plan.extra_label||'').slice(0,100),net_amount:plan.net_amount,installments:rows};
 }
 function status(row,day=today()){const paid=row.paid_amount??(row.receipts?paidNet(row):row.received?row.net_amount:0),full=row.received||paid===row.net_amount&&row.net_amount>0;return full?'Recebida':!row.due_date?'Sem vencimento':row.due_date<day?'Vencida':row.due_date===day?'Vence hoje':paid>0?'Parcial':'A vencer';}
-function rows(orders,day=today()){return orders.flatMap(order=>{const plan=fromOrder(order,()=>order.id),costTotal=order.deducted?order.items.reduce((s,p)=>s+(p.cost||0)*p.quantity,0):0,costs=allocate(costTotal,plan.installments.map(p=>p.amount));return plan.installments.map((raw,i)=>{const row=normalizeRow(raw),paid=paidNet(row);return{...row,order_id:order.id,order_number:order.number||'',customer:order.customer?.name||'',phone:order.customer?.phone||'',payment:order.customer?.payment||'',description:order.description||'',index:i+1,count:plan.installments.length,label:row.kind==='entry'?'Entrada':`Parcela ${i+1-(plan.installments[0]?.kind==='entry'?1:0)}`,status:status({...row,due_date:order.payment_plan?row.due_date:order.source==='expense'?dateOnly(order.created_at):null},day),paid_amount:paid,pending_amount:order.status==='Cancelado'||order.refunded?0:row.net_amount-paid,cost:costs[i],refunded:!!order.refunded,cancelled:order.status==='Cancelado',legacy:!order.payment_plan,source:order.source||'order',legacy_date:dateOnly(order.created_at),due_date:order.payment_plan?row.due_date:order.source==='expense'?dateOnly(order.created_at):null};});});}
+function rows(orders,day=today()){return orders.flatMap(order=>{const plan=fromOrder(order,()=>order.id,day),costTotal=order.deducted?order.items.reduce((s,p)=>s+(p.cost||0)*p.quantity,0):0,costs=allocate(costTotal,plan.installments.map(p=>p.amount));return plan.installments.map((raw,i)=>{const row=normalizeRow(raw),paid=paidNet(row);return{...row,order_id:order.id,order_number:order.number||'',customer:order.customer?.name||'',phone:order.customer?.phone||'',payment:order.customer?.payment||'',description:order.description||'',index:i+1,count:plan.installments.length,label:row.kind==='entry'?'Entrada':`Parcela ${i+1-(plan.installments[0]?.kind==='entry'?1:0)}`,status:status({...row,due_date:order.payment_plan?row.due_date:order.source==='expense'?dateOnly(order.created_at):null},day),paid_amount:paid,pending_amount:order.status==='Cancelado'||order.refunded?0:row.net_amount-paid,cost:costs[i],refunded:!!order.refunded,cancelled:order.status==='Cancelado',legacy:!order.payment_plan,source:order.source||'order',legacy_date:dateOnly(order.created_at),due_date:order.payment_plan?row.due_date:order.source==='expense'?dateOnly(order.created_at):null};});});}
 function entries(orders,day=today()){return rows(orders,day).flatMap(row=>{const receipts=row.receipts||[];let cumulative=0,previousGross=0,previousCost=0;const part=(total,sum)=>row.net_amount?Number((BigInt(total)*BigInt(sum)*2n+BigInt(row.net_amount))/(2n*BigInt(row.net_amount))):sum;return receipts.map((p,i)=>{cumulative+=p.net_amount;const gross=row.net_amount?part(row.amount,cumulative):(i===0?row.amount:previousGross),cost=row.net_amount?part(row.cost,cumulative):(i===0?row.cost:previousCost),result={...row,receipt_id:p.id,amount:gross-previousGross,net_amount:p.net_amount,cost:cost-previousCost,received:true,received_at:p.date};previousGross=gross;previousCost=cost;return result;});});}
 function totals(order){const list=rows([order]),received=list.reduce((s,p)=>s+p.paid_amount,0),net=list.reduce((s,p)=>s+p.net_amount,0),grossReceived=entries([order]).reduce((s,p)=>s+p.amount,0);return{net,received:order.refunded?0:received,grossReceived:order.refunded?0:grossReceived,pending:order.status==='Cancelado'||order.refunded?0:net-received,fees:order.total+(order.payment_plan?.extra_amount||0)-net,count:list.length,paidCount:list.filter(p=>p.received).length};}
 function summary(orders,acceptDate,day=today()){const ledger=entries(orders,day).filter(p=>!p.refunded&&acceptDate(p.received_at)),pending=rows(orders,day).filter(p=>p.pending_amount>0&&!p.cancelled&&!p.refunded),late=pending.filter(p=>p.due_date&&p.due_date<day),sum=(list,key)=>list.reduce((s,r)=>s+r[key],0);return{received:sum(ledger,'net_amount'),gross:sum(ledger,'amount'),fees:sum(ledger,'amount')-sum(ledger,'net_amount'),cost:sum(ledger,'cost'),pending:sum(pending,'pending_amount'),overdue:sum(late,'pending_amount'),overdue_count:late.length,received_order_count:new Set(ledger.map(p=>p.order_id)).size};}
@@ -806,15 +806,23 @@ document.addEventListener('click',event=>{const close=event.target.closest('[dat
 const SESSION_KEY='delicata-neon-admin-session-v1';
 function saveSession(token){try{if(token)sessionStorage.setItem(SESSION_KEY,JSON.stringify({token,expires:Date.now()+8*60*60*1000}));else sessionStorage.removeItem(SESSION_KEY);}catch{}}
 try{const saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null');if(saved?.expires>Date.now()&&typeof saved.token==='string')D.token=saved.token;else saveSession('');}catch{}
+function clearAdminSession(){
+ D.token='';D.data=null;D.demo=false;D.openOrderAfterSave='';saveSession('');
+ const editor=document.getElementById('ad-editor');
+ editor.close();editor.replaceChildren();
+ document.getElementById('admin-panel').close();
+ document.getElementById('ad-main').replaceChildren();
+}
 let nextAutoSync=0;
 async function request(action,payload={}){
  if(!CONFIG.enabled)throw Error('Abra o site publicado para conectar o painel.');
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),action==='login'?15000:12000);
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),31000);
+ const session=['catalog','login'].includes(action)?'':D.token;
  let response,data;
  try{
   const preload = action==='catalog' ? earlyCatalog : null;
   if(preload)earlyCatalog=null;
-  response=(preload ? await preload : null) || await fetch(CONFIG.endpoint,{method:'POST',headers:{'Content-Type':'application/json',...(D.token?{Authorization:'Bearer '+D.token}:{})},body:JSON.stringify({action,payload:['catalog','snapshot','login'].includes(action)?{...payload,lite:true}:payload}),signal:controller.signal});
+  response=(preload ? await preload : null) || await fetch(CONFIG.endpoint,{method:'POST',headers:{'Content-Type':'application/json',...(session?{Authorization:'Bearer '+session}:{})},body:JSON.stringify({action,payload:['catalog','snapshot','login'].includes(action)?{...payload,lite:true}:payload}),signal:controller.signal});
   data=await response.json().catch(()=>null);
  }catch(error){
   nextAutoSync=Date.now()+60000;
@@ -823,7 +831,10 @@ async function request(action,payload={}){
  }finally{clearTimeout(timer);}
  if(response.status===402){nextAutoSync=Date.now()+300000;throw Error('O serviço da loja está bloqueado por limite de transferência excedido. A conta do serviço precisa ser regularizada para liberar o acesso.');}
  if(!response.ok){
-  if(response.status===401&&action!=='login'){D.token='';saveSession('');document.getElementById('admin-panel').close();if(!document.getElementById('admin-login').open)openDialog(document.getElementById('admin-login'));}
+  if(response.status===401&&session&&session===D.token){
+   clearAdminSession();
+   if(!document.getElementById('admin-login').open)openDialog(document.getElementById('admin-login'));
+  }
   throw Error(data?.error||(response.status===429?'Muitas tentativas. Aguarde alguns minutos.':'O serviço está temporariamente indisponível. Tente novamente.'));
  }
  if(!data||typeof data!=='object')throw Error('O servidor retornou uma resposta incompleta. Tente novamente.');
@@ -835,15 +846,17 @@ function syncStore(products,settings){
  const data=publicCatalog(products,settings||config),signature=JSON.stringify(data);
  try{localStorage.setItem('delicata-public-catalog-v2',JSON.stringify({...data,time:Date.now()}));}catch{}
  config=data.settings;window.delicataShipping=config.shipping;
- if(signature===publicStoreSignature)return;publicStoreSignature=signature;
+ if(signature===publicStoreSignature)return;
  window.delicataRenderCategories?.(config.categories||[...new Set(data.products.map(p=>p.category))]);
  state.products=products.filter(p=>p.active!==false).map(catalogProduct);state.products.forEach(p=>{p.price=Number(p.price);});
  for(const id of selection.keys())if(!state.products.some(p=>p.id===id))selection.delete(id);
  renderSelection();renderProducts();window.delicataRefreshTrack?.();hydrateCatalogImages();
+ publicStoreSignature=signature;
  document.querySelectorAll('.catalog-note,.demo-note').forEach(el=>{el.textContent='Entrega e retirada a combinar pelo WhatsApp · confirme a disponibilidade';});
  const strip=document.querySelector('.shop-strip span:nth-of-type(2)');if(strip)strip.textContent='Entrega a combinar pelo WhatsApp';
 }
-let panelRefresh=null,ordersRefresh=null,lastFullSync=0,checkoutSubmitting=false;
+let panelRefresh=null,ordersRefresh=null,lastFullSync=0,dataRevision=0,checkoutSubmitting=false;
+const validPanelData=data=>Array.isArray(data?.products)&&Array.isArray(data.orders)&&data.settings&&typeof data.settings==='object';
 async function refresh(){
  if(panelRefresh)return panelRefresh;
  panelRefresh=refreshPanel().catch(error=>{
@@ -854,7 +867,11 @@ async function refresh(){
 }
 async function refreshPanel(){
  if(D.demo){renderAdmin();return;}
- D.data=await request('snapshot',{compact_admin:true});lastFullSync=Date.now();renderAdmin();syncStore(D.data.products,D.data.settings);
+ const session=D.token,revision=dataRevision;
+ const data=await request('snapshot',{compact_admin:true});
+ if(session!==D.token||revision!==dataRevision)return;
+ if(!validPanelData(data))throw Error('O servidor retornou dados incompletos do painel. Tente atualizar novamente.');
+ D.data=data;lastFullSync=Date.now();renderAdmin();syncStore(data.products,data.settings);
  document.getElementById('ad-connection').textContent='Dados sincronizados · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
 }
 document.getElementById('admin-entry').addEventListener('click',()=>{if(D.token||D.demo){if(D.data)renderAdmin();else document.getElementById('ad-main').innerHTML='<div class="ad-note" role="status">Carregando os dados do painel…</div>';openDialog(document.getElementById('admin-panel'));if(!D.demo)refresh().catch(err=>toast(err.message));}else openDialog(document.getElementById('admin-login'));});
@@ -868,7 +885,7 @@ document.getElementById('ad-login-form').addEventListener('submit',async ev=>{
   const data=await request('login',{...credentials,compact_admin:true});
   if(typeof data.token!=='string'||!/^[a-f0-9]{64}$/i.test(data.token))throw Error('Não foi possível confirmar sua sessão. Tente novamente.');
   D.token=data.token;D.demo=false;b.textContent='Abrindo seu painel…';
-  if(data.store&&Array.isArray(data.store.products)&&Array.isArray(data.store.orders)&&data.store.settings){
+  if(validPanelData(data.store)){
    D.data=data.store;renderAdmin();syncStore(D.data.products,D.data.settings);document.getElementById('ad-connection').textContent='Conectado com segurança';
   }else await refresh();
   lastFullSync=Date.now();saveSession(D.token);f.reset();document.getElementById('admin-login').close();openDialog(document.getElementById('admin-panel'));
@@ -910,7 +927,7 @@ const periodExpenses=()=>D.data.expenses.filter(x=>inPeriod(x.date));
 const paidOrders=()=>periodOrders().filter(o=>o.paid&&!o.refunded);
 const soldOrders=()=>periodOrders().filter(o=>o.deducted&&o.status!=='Cancelado');
 function stats(){const receipts=PM.summary(incomeOrders(),inPeriod,nowDate()),expenses=expenseEntries().filter(x=>inPeriod(x.received_at)).reduce((s,x)=>s+x.net_amount,0),sold=soldOrders();return{...receipts,revenue:receipts.received,expenses,balance:receipts.received-expenses,profit:receipts.received-expenses-receipts.cost,orders:sold.length,average:sold.length?sold.reduce((n,o)=>n+o.total,0)/sold.length:0};}
-function customers(){const map=new Map();soldOrders().forEach(o=>{const key=o.customer.phone.replace(/\D/g,'')||o.customer.name;let row=map.get(key);if(!row){row={name:o.customer.name,phone:o.customer.phone,count:0,total:0,paid:0,last:o.created_at};map.set(key,row);}row.count++;row.total+=o.total;row.paid+=PM.totals(o).grossReceived;if(o.created_at>row.last)row.last=o.created_at;});return[...map.values()].sort((a,b)=>b.total-a.total);}
+function customers(){const map=new Map();soldOrders().forEach(o=>{const key=String(o.customer.phone||'').replace(/\D/g,'')||o.customer.name;let row=map.get(key);if(!row){row={name:o.customer.name,phone:o.customer.phone,count:0,total:0,paid:0,last:o.created_at};map.set(key,row);}row.count++;row.total+=o.total;row.paid+=PM.totals(o).grossReceived;if(o.created_at>row.last)row.last=o.created_at;});return[...map.values()].sort((a,b)=>b.total-a.total);}
 function metrics(rows){return`<div class="ad-metrics">${rows.map(([label,value,sub,name])=>`<div class="ad-metric"><div class="ad-metric-top"><span>${label}</span>${ic(name)}</div><strong>${value}</strong><small>${sub}</small></div>`).join('')}</div>`;}
 function filters(){
  const rangeFilter=activeRange();
@@ -922,7 +939,7 @@ function filters(){
  const periods=[['day','Hoje'],['week','Esta semana'],['month','Este mês'],['last7','Últimos 7 dias'],['last30','Últimos 30 dias'],['previousMonth','Mês anterior'],['all','Todo o período'],['custom','Personalizado']];
  return `<div class="ad-filters"><div class="ad-period" role="group" aria-label="Período do relatório">${periods.map(([id,label])=>`<button data-period="${id}" aria-pressed="${rangeFilter.period===id}" class="${rangeFilter.period===id?'active':''}">${label}</button>`).join('')}</div>${rangeFilter.period==='custom'?`<input type="date" aria-label="Data inicial" id="ad-from" value="${e(rangeFilter.from)}"><span>até</span><input type="date" aria-label="Data final" id="ad-to" value="${e(rangeFilter.to)}">`:''}<p class="ad-footer-note" style="flex-basis:100%;margin:0" role="status">${range}</p></div>`;
 }
-function orderTable(orders,limit=Infinity){return orders.length?`<div class="ad-table-wrap"><table class="ad-table"><thead><tr><th>Pedido / cliente</th><th>Data</th><th>Valor</th><th>Status</th><th>Pagamento</th><th></th></tr></thead><tbody>${orders.slice(0,limit).map(o=>`<tr><td><b>#${o.number} · ${e(o.customer.name)}</b><small>${o.items.reduce((a,i)=>a+i.quantity,0)} peça(s)</small></td><td>${new Date(o.created_at).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})}</td><td><b>${m(o.total+(o.payment_plan?.extra_amount||0))}</b>${o.payment_plan?`<small>Líquido ${m(o.payment_plan.net_amount)}${o.payment_plan.extra_amount?` · Extra ${m(o.payment_plan.extra_amount)}`:''}</small>`:''}</td><td>${statusTag(o.status)}</td><td><span class="ad-tag ${o.paid?'':'ad-tag--warn'}">${o.refunded?'Estornado':o.payment_plan?`${PM.totals(o).paidCount}/${PM.totals(o).count} recebida(s)`:o.paid?'Pago':'A receber'}</span>${o.payment_plan&&!o.refunded&&o.status!=='Cancelado'&&o.payment_plan.installments.some(x=>!x.received&&x.due_date<nowDate())?'<small class="pp-tag pp-late">Parcela vencida</small>':''}</td><td><div class="ad-row-actions">${btn('Ver pedido','order-detail','ad-btn--light',`data-id="${e(o.id)}"`)}${btn('Apagar','order-delete','ad-btn--danger',`data-id="${e(o.id)}"`)}</div></td></tr>`).join('')}</tbody></table></div>`:empty('Nenhum pedido neste período.');}
+function orderTable(orders,limit=Infinity){return orders.length?`<div class="ad-table-wrap"><table class="ad-table"><thead><tr><th>Pedido / cliente</th><th>Data</th><th>Valor</th><th>Status</th><th>Pagamento</th><th></th></tr></thead><tbody>${orders.slice(0,limit).map(o=>{const payment=o.payment_plan?PM.totals(o):null;return `<tr><td><b>#${o.number} · ${e(o.customer.name)}</b><small>${o.items.reduce((a,i)=>a+i.quantity,0)} peça(s)</small></td><td>${new Date(o.created_at).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})}</td><td><b>${m(o.total+(o.payment_plan?.extra_amount||0))}</b>${o.payment_plan?`<small>Líquido ${m(o.payment_plan.net_amount)}${o.payment_plan.extra_amount?` · Extra ${m(o.payment_plan.extra_amount)}`:''}</small>`:''}</td><td>${statusTag(o.status)}</td><td><span class="ad-tag ${o.paid?'':'ad-tag--warn'}">${o.refunded?'Estornado':o.payment_plan?`${payment.paidCount}/${payment.count} recebida(s)`:o.paid?'Pago':'A receber'}</span>${o.payment_plan&&!o.refunded&&o.status!=='Cancelado'&&o.payment_plan.installments.some(x=>!x.received&&x.due_date<nowDate())?'<small class="pp-tag pp-late">Parcela vencida</small>':''}</td><td><div class="ad-row-actions">${btn('Ver pedido','order-detail','ad-btn--light',`data-id="${e(o.id)}"`)}${btn('Apagar','order-delete','ad-btn--danger',`data-id="${e(o.id)}"`)}</div></td></tr>`;}).join('')}</tbody></table></div>`:empty('Nenhum pedido neste período.');}
 function receiptBuckets(entries,[from,to]){
  const dated=entries.map(entry=>[dayNumber(PM.dateOnly(entry.received_at)),entry.net_amount])
   .filter(([day])=>Number.isFinite(day));
@@ -962,7 +979,7 @@ function removeCategory(name){const products=D.data.products.filter(p=>p.categor
 async function deleteOrder(id){const order=D.data.orders.find(o=>o.id===id);if(!order){toast('Pedido não encontrado. Atualize o painel.');return;}
  if((order.paid||PM.totals(order).received>0)&&!order.refunded){toast('Cancele o pedido e registre o estorno após devolver o valor antes de apagar.');editOrder(id);return;}
  const question=`Apagar definitivamente o pedido #${order.number} de ${order.customer.name}?${order.deducted?' As peças serão devolvidas ao estoque.':''} Esta ação não pode ser desfeita.`;
- if(!confirm(question))return;const result=await mutate('order_delete',{id:order.id,version:order.version});if(!result?.deleted)throw Error('Não foi possível confirmar a exclusão. Atualize o painel.');document.getElementById('ad-editor').close();D.tab='orders';resetOrderFilters();await refresh();toast(result.restored_stock?'Pedido apagado e peças devolvidas ao estoque.':'Pedido apagado.');
+ if(!confirm(question))return;const result=await mutate('order_delete',{id:order.id,version:order.version});if(!result?.deleted)throw Error('Não foi possível confirmar a exclusão. Atualize o painel.');document.getElementById('ad-editor').close();D.tab='orders';resetOrderFilters();await refreshAfterSave();toast(result.restored_stock?'Pedido apagado e peças devolvidas ao estoque.':'Pedido apagado.');
 }
 
 function productsView(){
@@ -980,7 +997,7 @@ async function setProductVisibility(id,active){
  const {id:productId,stock,version,cost,active:oldActive,...data}=product;
  if(data.image&&!data.image.startsWith('data:'))delete data.image;
  await mutate('product',{id:productId,version,cost,data,active});
- await refresh();
+ await refreshAfterSave();
  toast(active?'Produto restaurado ao catálogo.':'Produto excluído do catálogo.');
 }
 
@@ -988,12 +1005,14 @@ function resetOrderFilters(){D.orderRange={period:'all',from:'',to:''};D.query='
 async function refreshOrders(){
  if(D.demo||!D.token)return;if(!D.data)return refresh();if(panelRefresh)return panelRefresh;if(ordersRefresh)return ordersRefresh;
  ordersRefresh=(async()=>{
- const session=D.token,previous=D.data,before=new Set(previous.orders.map(o=>o.id));
+ const session=D.token,revision=dataRevision,previous=D.data,before=new Set(previous.orders.map(o=>o.id));
  const data=await request('snapshot',{panel_section:'financial'});
- if(D.token!==session||D.data!==previous||panelRefresh)return;
- if(!Array.isArray(data.orders))throw Error('Não foi possível atualizar os pedidos.');
+ if(D.token!==session||revision!==dataRevision||D.data!==previous||panelRefresh)return;
+ if(![data.orders,data.receivables,data.expenses].every(Array.isArray)){
+  return refresh();
+ }
  const changed=JSON.stringify([previous.orders,previous.receivables||[],previous.expenses||[]])!==JSON.stringify([data.orders,data.receivables||[],data.expenses||[]]);
- D.data.orders=data.orders;D.data.receivables=data.receivables||[];D.data.expenses=data.expenses||[];
+ D.data.orders=data.orders;D.data.receivables=data.receivables;D.data.expenses=data.expenses;
  const count=data.orders.filter(o=>!before.has(o.id)).length;
  if(changed&&['orders','overview','finance','clients','receivables','expenses'].includes(D.tab))renderAdmin();else if(changed)renderOrderBadge();
  document.getElementById('ad-connection').textContent='Pedidos sincronizados · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -1026,8 +1045,55 @@ function editor(title,body,submit,extra=''){
  if(!dialog.open)openDialog(dialog);
  if(submit)document.getElementById('ad-edit-form').addEventListener('submit',ev=>{ev.preventDefault();runForm(ev.currentTarget,submit);});
 }
-async function runForm(form,fn){const b=form.querySelector('button:not([type]),button[type=submit]'),err=form.querySelector('.ad-error');let saved=false;if(b)b.disabled=true;err.textContent='';try{await fn(Object.fromEntries(new FormData(form)),form);saved=true;if(form.id==='ad-edit-form')document.getElementById('ad-editor').close();await refresh();if(D.openOrderAfterSave){const id=D.openOrderAfterSave;D.openOrderAfterSave='';editOrder(id);}toast(D.demo?'Alteração aplicada somente à demonstração.':'Alterações salvas.');}catch(error){if(saved)toast('Registro salvo. Use Atualizar para recarregar os dados do painel.');else err.textContent=error.message;}finally{if(b)b.disabled=false;}}
-async function mutate(action,payload){if(D.demo)return demoMutation(action,payload);return request(action,payload);}
+const savingForms=new WeakSet();
+const adminEditor=document.getElementById('ad-editor');
+adminEditor.addEventListener('cancel',event=>{
+ if(savingForms.has(document.getElementById('ad-edit-form')))event.preventDefault();
+});
+adminEditor.addEventListener('click',event=>{
+ if(savingForms.has(document.getElementById('ad-edit-form'))&&event.target.closest('[data-ad-close],[data-ad],[data-pp-action]')){
+  event.preventDefault();event.stopPropagation();
+ }
+},true);
+async function runForm(form,fn){
+ if(savingForms.has(form))return;
+ savingForms.add(form);
+ const button=form.querySelector('button:not([type]),button[type=submit]'),errorNode=form.querySelector('.ad-error');
+ let saved=false;
+ if(button)button.disabled=true;
+ errorNode.textContent='';
+ try{
+  await fn(Object.fromEntries(new FormData(form)),form);
+  saved=true;
+  if(form.id==='ad-edit-form')adminEditor.close();
+  if(!D.token&&!D.demo)return;
+  await refreshAfterSave();
+  if(D.openOrderAfterSave){
+   const id=D.openOrderAfterSave;
+   D.openOrderAfterSave='';
+   const order=D.data?.orders.find(order=>order.id===id);
+   if(order)editOrder(id);
+   else{toast('Venda registrada. Atualize a lista de pedidos para abrir os detalhes.');return;}
+  }
+  toast(D.demo?'Alteração aplicada somente à demonstração.':'Alterações salvas.');
+ }catch(error){
+  if(saved)toast('Registro salvo. Use Atualizar para recarregar os dados do painel.');
+  else errorNode.textContent=error.message;
+ }finally{
+  savingForms.delete(form);
+  if(button)button.disabled=false;
+ }
+}
+async function mutate(action,payload){
+ if(D.demo)return demoMutation(action,payload);
+ const result=await request(action,payload);
+ dataRevision++;
+ return result;
+}
+async function refreshAfterSave(){
+ if(panelRefresh)await panelRefresh.catch(()=>{});
+ return refresh();
+}
 function demoMutation(action,p){const db=D.data;
  if(action==='category'){
   const c=db.settings.categories||[...new Set(db.products.map(x=>x.category))];if(p.version!==(db.settings.category_version||1))throw Error('Categorias alteradas. Atualize.');
@@ -1153,9 +1219,21 @@ function editDiscount(){
   const percent=Number(v.percent);if(!Number.isFinite(percent)||percent<0||percent>99)throw Error('Informe um percentual entre 0 e 99.');
   const targets=D.data.products.filter(p=>v.scope==='Todos os produtos'||(v.scope==='Categoria'?p.category===v.category:p.id===v.product));
   if(!targets.length)throw Error('Nenhuma peça selecionada.');
+  const updates=targets.map(p=>{
+   const {id,stock,version,cost,active,image,...data}=p;
+   data.original_price=originalPrice(p);
+   data.discount=percent;
+   data.price=discountedPrice(data.original_price,percent);
+   if(!Number.isFinite(data.price)||data.price<0.01)throw Error('Confira o preço de “'+p.name+'”. O desconto deve deixar pelo menos R$ 0,01.');
+   return {id,version,cost:cost||0,active:active!==false,data};
+  });
   let saved=0;
-  try{for(const p of targets){const {id,stock,version,cost,active,...data}=p;data.original_price=originalPrice(p);data.discount=percent;data.price=discountedPrice(data.original_price,percent);if(data.price<0.01)throw Error('Desconto deixa o preço abaixo de R$ 0,01.');if(data.image&&!data.image.startsWith('data:'))delete data.image;await mutate('product',{id,version,cost:cost||0,active:active!==false,data});saved++;}}
-  catch(error){try{await refresh();}catch{}throw Error(`${saved} de ${targets.length} peça(s) salvas. ${error.message} Atualize antes de tentar novamente.`);}
+  try{
+   for(const update of updates){await mutate('product',update);saved++;}
+  }catch(error){
+   try{await refreshAfterSave();}catch{}
+   throw Error(`${saved} de ${targets.length} peça(s) salvas. ${error.message} Atualize antes de tentar novamente.`);
+  }
  });
  const form=document.getElementById('ad-edit-form');
  [...form.elements.product.options].forEach(o=>o.textContent=D.data.products.find(p=>p.id===o.value)?.name||o.value);
@@ -1166,25 +1244,34 @@ async function saveStock(id,button){
  if(!input||input.value===''||!input.reportValidity())return;
  const balance=Number(input.value);if(!Number.isInteger(balance)||balance<0||balance>1000000)throw Error('Informe uma quantidade inteira válida.');
  if(balance===p.stock){toast('Quantidade já está atualizada.');return;}
- button.disabled=true;await mutate('stock',{id,version:p.version,balance,reason:'Ajuste de quantidade pelo painel'});await refresh();toast('Quantidade em estoque salva.');
+ button.disabled=true;await mutate('stock',{id,version:p.version,balance,reason:'Ajuste de quantidade pelo painel'});await refreshAfterSave();toast('Quantidade em estoque salva.');
 }
 
 function editStock(id){const p=D.data.products.find(p=>p.id===id);editor('Movimentar estoque',`<p class="ad-sub">${e(p.name)}<br>Saldo atual: <b>${p.stock===null?'não informado':p.stock}</b></p>${field('Novo saldo total (unidades)','balance',p.stock??'','number','min="0" max="1000000" step="1" required')}${field('Motivo da entrada, saída ou ajuste','reason','','text','minlength="3" maxlength="300" placeholder="Ex.: entrada de 5 peças do fornecedor" required')}<p class="ad-note">Informe o saldo final após a movimentação. O sistema calcula a diferença e registra o histórico.</p>`,async values=>{await mutate('stock',{id:p.id,version:p.version,balance:Number(values.balance),reason:values.reason.trim()});});}
 function clientWhatsApp(phone){let n=phone.replace(/\D/g,'');if(n.length===10||n.length===11)n='55'+n;return'https://wa.me/'+n;}
 /* DELICATA_PAYMENT_EDITOR_START */
-function paymentTag(row,expense=false){const raw=row.refunded?'Estornado':row.cancelled?'Cancelada':PM.status(row,nowDate()),label=expense&&raw==='Recebida'?'Paga':raw,kind=label==='Vencida'?'pp-late':label==='Vence hoje'?'pp-today':label==='Recebida'?'pp-received':'';return `<span class="pp-tag ${kind}">${e(label)}</span>`;}
+function paymentTag(row,expense=false){const received=row.net_amount>0?PM.paidNet(row)===row.net_amount:row.received,raw=row.refunded?'Estornado':row.cancelled?'Cancelada':PM.status({...row,received},nowDate()),label=expense&&raw==='Recebida'?'Paga':raw,kind=label==='Vencida'?'pp-late':label==='Vence hoje'?'pp-today':label==='Recebida'?'pp-received':'';return `<span class="pp-tag ${kind}">${e(label)}</span>`;}
 function paymentFields(order,options={}){
  const plan=PM.fromOrder(order,uid),expense=options.mode==='expense',simple=expense||options.mode==='receivable',resizable=options.resizeOpen||options.mode==='receivable',entry=plan.installments.find(r=>r.kind==='entry'),count=plan.installments.filter(r=>r.kind!=='entry').length;
  return `<section class="pp-editor" aria-label="${expense?'Parcelamento da despesa':'Recebimentos e parcelas'}"><div class="pp-title"><h3>${expense?'Parcelamento e pagamentos':'Recebimentos e parcelas'}</h3><p>${expense?'Registre apenas o que saiu do caixa e a data real do pagamento.':'Defina entrada, parcelas e quando o dinheiro entrou na loja.'}</p></div><div class="pp-values"><span>${simple?'Valor total':'Total a cobrar'}<b id="pp-gross-summary">${m(plan.gross_amount)}</b></span><span>${expense?'Pago':simple?'Recebido':'Líquido a receber'}<b id="pp-net-summary">${m(plan.net_amount)}</b></span><span>${simple?'Saldo em aberto':'Taxas / ajustes'}<b id="pp-fee-summary">${m(simple?plan.net_amount:plan.gross_amount-plan.net_amount)}</b></span></div>${!simple?`<div class="ad-two">${field('Valor extra (R$)','payment_extra',(plan.extra_amount/100).toFixed(2),'number','min="0" step="0.01" inputmode="decimal" required')}${field('Descrição do extra','payment_extra_label',plan.extra_label||'','text','maxlength="100" placeholder="Ex.: frete"')}</div><p class="pp-note">Adicione somente valores ainda não incluídos no pedido. Total original: ${m(order.total)}.</p>${field('Valor real a receber, após taxas (R$)','payment_net',(plan.net_amount/100).toFixed(2),'number','min="0" step="0.01" inputmode="decimal" required')}`:''}<div class="ad-two">${field('Entrada (R$)','payment_entry',((entry?.amount||0)/100).toFixed(2),'number','min="0" step="0.01" inputmode="decimal" required')}${resizable?`<div class="ad-field"><label for="pp-count">Quantidade de parcelas, além da entrada</label><div class="pp-count-control"><button type="button" data-pp-action="decrease-count" aria-label="Diminuir quantidade de parcelas">−</button><input id="pp-count" name="payment_count" type="number" value="${count}" min="0" max="36" step="1" inputmode="numeric" required><button type="button" data-pp-action="increase-count" aria-label="Aumentar quantidade de parcelas">+</button></div></div>`:field('Quantidade de parcelas, além da entrada','payment_count',count,'number','min="0" max="36" step="1" inputmode="numeric" required')}</div><p class="pp-note" data-pp-lock hidden>${resizable?'A quantidade inclui parcelas com recebimentos. A divisão preserva a entrada e os pagamentos registrados e redistribui o saldo disponível.':'Há movimentações registradas. Para mudar a quantidade de parcelas, remova os registros e salve primeiro. Os valores e datas dos recebimentos continuam editáveis.'}</p><p class="pp-note">A entrada não conta nas parcelas. Edite os valores de cada parcela abaixo. ${simple?'':'Os valores líquidos são calculados proporcionalmente às taxas.'} Use 0 parcelas quando toda a cobrança for a entrada.</p><button class="ad-btn ad-btn--light" type="button" data-pp-action="distribute">Dividir saldo igualmente</button><div id="pp-rows" class="pp-rows"></div><p class="pp-note" id="pp-balance" role="status"></p><p class="ad-error" id="pp-error" role="alert"></p></section>`;
 }
 function mountPaymentEditor(form,order,options={}){
- let draft=PM.fromOrder(order,uid),invalid='',resized=false;const resizable=options.resizeOpen||options.mode==='receivable',expense=options.mode==='expense',simple=expense||options.mode==='receivable',container=form.querySelector('#pp-rows'),error=form.querySelector('#pp-error'),fieldCount=form.elements.payment_count;
+ let draft=PM.fromOrder(order,uid),invalid='',resized=false;
+ const amountsKey=plan=>JSON.stringify([plan.gross_amount,plan.net_amount,plan.installments.map(row=>[row.id,row.amount])]);
+ let pricedAmounts=amountsKey(draft);const resizable=options.resizeOpen||options.mode==='receivable',expense=options.mode==='expense',simple=expense||options.mode==='receivable',container=form.querySelector('#pp-rows'),error=form.querySelector('#pp-error'),fieldCount=form.elements.payment_count;
  const money=v=>(v/100).toFixed(2),label=expense?'Pagamento':'Recebimento';
  function collect(){for(const row of draft.installments){const node=container.querySelector(`[data-pp-id="${row.id}"]`);if(!node)continue;row.amount=PM.cents(node.querySelector('[data-pp-amount]').value);row.due_date=node.querySelector('[data-pp-due]').value;for(const receipt of row.receipts){const r=node.querySelector(`[data-pp-receipt="${receipt.id}"]`);if(r){receipt.net_amount=PM.cents(r.querySelector('[data-pp-paid]').value);receipt.date=r.querySelector('[data-pp-date]').value;}}}}
  function controls(){if(options.totalField)order.total=PM.cents(form.elements[options.totalField].value||'0');const extra=simple?0:PM.cents(form.elements.payment_extra.value||'0');return{extra,extra_label:simple?'':form.elements.payment_extra_label.value,net:simple?order.total:PM.cents(form.elements.payment_net.value),entry:PM.cents(form.elements.payment_entry.value||'0'),count:Number(fieldCount.value),firstDate:draft.installments[0]?.due_date||nowDate()};}
  function summary(){const gross=order.total+(draft.extra_amount||0),paid=draft.installments.reduce((s,r)=>s+PM.paidNet(r),0),sum=draft.installments.reduce((s,r)=>s+r.amount,0),difference=gross-sum;form.querySelector('#pp-gross-summary').textContent=m(gross);form.querySelector('#pp-net-summary').textContent=m(simple?paid:draft.net_amount);form.querySelector('#pp-fee-summary').textContent=m(simple?draft.net_amount-paid:gross-draft.net_amount);form.querySelector('#pp-balance').textContent=`${expense?'Pago':'Recebido'}: ${m(paid)} · Em aberto: ${m(draft.net_amount-paid)}${difference?' · Diferença a distribuir: '+m(difference):' · Valores conferidos'}`;const hasReceipts=draft.installments.some(r=>r.receipts.length>0);fieldCount.disabled=hasReceipts&&!resizable;form.querySelector('[data-pp-lock]').hidden=!hasReceipts;}
  function render(){container.innerHTML=draft.installments.map((raw,i)=>{const row={...raw,received:raw.net_amount>0?PM.paidNet(raw)===raw.net_amount:raw.received},paid=PM.paidNet(row),name=row.kind==='entry'?'Entrada':`Parcela ${i+1-(draft.installments[0]?.kind==='entry'?1:0)}`;return `<article class="pp-row" data-pp-id="${e(row.id)}"><div class="pp-row-head"><strong>${name}</strong><span data-pp-status>${paymentTag(row,expense)}</span></div><div class="pp-row-fields"><label class="ad-field"><span>${row.kind==='entry'?'Valor da entrada':'Valor da parcela'} (R$)</span><input type="number" min="0.01" step="0.01" inputmode="decimal" data-pp-amount value="${money(row.amount)}" ${row.kind==='entry'?'readonly':''} required aria-label="Valor de ${name.toLowerCase()}"></label><label class="ad-field"><span>Vencimento</span><input type="date" data-pp-due value="${e(row.due_date)}" required aria-label="Vencimento de ${name.toLowerCase()}"></label></div><div class="pp-row-values" data-pp-summary><span>${simple?'Valor':'Líquido'} <b>${m(row.net_amount)}</b></span><span>${expense?'Pago':'Recebido'} <b>${m(paid)}</b> · Falta <b>${m(row.net_amount-paid)}</b></span></div><div class="pp-receipts">${row.receipts.map((p,j)=>`<div class="pp-receipt-row" data-pp-receipt="${e(p.id)}"><label class="ad-field"><span>${label} ${j+1} (R$${simple?'':' líquidos'})</span><input type="number" min="${row.net_amount===0?'0':'0.01'}" step="0.01" data-pp-paid value="${money(p.net_amount)}" required aria-label="Valor do ${label.toLowerCase()} ${j+1} de ${name.toLowerCase()}"></label><label class="ad-field"><span>${expense?'Pago em':'Recebido em'}</span><input type="date" data-pp-date value="${e(p.date)}" max="${nowDate()}" required aria-label="Data do ${label.toLowerCase()} ${j+1} de ${name.toLowerCase()}"></label><button type="button" class="pp-remove" data-pp-action="remove" data-receipt="${e(p.id)}" aria-label="Remover ${label.toLowerCase()} ${j+1} de ${name.toLowerCase()}">×</button></div>`).join('')}</div><button type="button" class="ad-btn ad-btn--light" data-pp-action="add" ${paid>=row.net_amount?'hidden':''}>${expense?'Registrar pagamento':'Registrar recebimento'}</button>${paid>row.net_amount?'<p class="ad-error">O registrado supera o líquido da parcela.</p>':''}</article>`;}).join('');summary();}
  function repriceDraft(){
+  const key=amountsKey(draft);
+  if(key===pricedAmounts)return draft;
+  const priced=allocateDraftNet();
+  pricedAmounts=key;
+  return priced;
+ }
+ function allocateDraftNet(){
   if(!resized)return PM.reprice(draft);
   const open=draft.installments.filter(row=>row.kind==='installment'&&!row.receipts.length&&!row.received);
   const fixed=draft.installments.filter(row=>!open.includes(row));
@@ -1209,11 +1296,11 @@ function mountPaymentEditor(form,order,options={}){
   draft=PM.distribute(order,draft,values,uid);
   resized=false;
  }
+ pricedAmounts=amountsKey(draft);
  }else{draft={...draft,...{extra_amount:values.extra,extra_label:values.extra_label,net_amount:values.net,gross_amount:order.total+values.extra}};draft=repriceDraft();}invalid='';error.textContent='';render();}catch(failure){invalid=failure.message;error.textContent=invalid;}}
- for(const name of ['payment_count','payment_entry','payment_extra',...(options.totalField?[options.totalField]:[])])form.elements[name]?.addEventListener(name==='payment_count'&&resizable?'change':'input',()=>{if(name==='payment_extra'&&!simple){const prevGross=draft.gross_amount,newGross=order.total+PM.cents(form.elements.payment_extra.value||'0');form.elements.payment_net.value=money(Math.max(0,draft.net_amount+newGross-prevGross));}apply('distribute');});
+ for(const name of ['payment_count','payment_entry','payment_extra',...(options.totalField?[options.totalField]:[])])form.elements[name]?.addEventListener(name==='payment_count'&&resizable?'change':'input',()=>{if(name==='payment_extra'&&!simple){try{const prevGross=draft.gross_amount,newGross=order.total+PM.cents(form.elements.payment_extra.value||'0');form.elements.payment_net.value=money(Math.max(0,draft.net_amount+newGross-prevGross));}catch(failure){error.textContent=failure.message;return;}}apply('distribute');});
  form.elements.payment_net?.addEventListener('input',()=>apply('reprice'));form.elements.payment_extra_label?.addEventListener('change',()=>{draft.extra_label=form.elements.payment_extra_label.value;});
  container.addEventListener('input',()=>{try{collect();draft=repriceDraft();for(const row of draft.installments){const node=container.querySelector(`[data-pp-id="${row.id}"]`),paid=PM.paidNet(row);node.querySelector('[data-pp-status]').innerHTML=paymentTag(row,expense);node.querySelector('[data-pp-summary]').innerHTML=`<span>${simple?'Valor':'Líquido'} <b>${m(row.net_amount)}</b></span><span>${expense?'Pago':'Recebido'} <b>${m(paid)}</b> · Falta <b>${m(row.net_amount-paid)}</b></span>`;node.querySelector('[data-pp-action="add"]').hidden=paid>=row.net_amount;}summary();error.textContent='';}catch(failure){error.textContent=failure.message;}});
- container.addEventListener('change',()=>apply('reprice'));
  form.querySelector('.pp-editor').addEventListener('click',event=>{const button=event.target.closest('[data-pp-action]');if(!button)return;try{collect();const action=button.dataset.ppAction;if(action==='distribute'){apply('distribute');return;}
  if(action==='increase-count'||action==='decrease-count'){
   const current=draft.installments.filter(row=>row.kind==='installment').length;
@@ -1242,7 +1329,7 @@ function ledgerView(kind){const expense=kind==='expense',month=D[kind+'Month']||
 function receivablesView(){return ledgerView('receivable');}
 function expensesView(){return ledgerView('expense');}
 function editReceivable(id){const x=(D.data.receivables||[]).find(r=>r.id===id),key=x?.id||uid(),order=x?manualReceivableOrder(x):{id:key,total:0,paid:false,items:[],customer:{name:''},created_at:nowDate()};let planEditor;editor(x?'Editar valor a receber':'Adicionar valor a receber',`${field('Nome da cliente','customer_name',x?.customer_name||'','text','minlength="2" maxlength="100" required')}${field('WhatsApp (opcional)','phone',x?.phone||'','tel','maxlength="30"')}${field('Descrição da venda antiga / avulsa','description',x?.description||'','text','minlength="2" maxlength="300" required')}${field('Valor total a receber (R$)','amount',x?(x.amount/100).toFixed(2):'','number','min="0.01" step="0.01" required')}${paymentFields(order,{mode:'receivable'})}<p class="ad-note">Este lançamento cuida somente da cobrança e do dinheiro recebido. Não cria pedido nem altera produtos ou estoque.</p>`,async v=>{await mutate('receivable',{id:key,...(x?{version:x.version}:{}),customer_name:v.customer_name.trim(),phone:v.phone.trim(),description:v.description.trim(),amount:PM.cents(v.amount),payment_plan:planEditor.value()});});planEditor=mountPaymentEditor(document.getElementById('ad-edit-form'),order,{mode:'receivable',totalField:'amount'});}
-function editExpense(id){const x=D.data.expenses.find(r=>r.id===id),key=x?.id||uid(),order=x?expenseOrders().find(r=>r.id===id):{id:key,total:0,paid:false,items:[],customer:{name:''},created_at:nowDate()};let planEditor;editor(x?'Editar despesa':'Nova despesa',`${field('Descrição','description',x?.description||'','text','minlength="2" maxlength="300" required')}${field('Valor total da despesa (R$)','amount',x?(x.amount/100).toFixed(2):'','number','min="0.01" step="0.01" required')}${select('Categoria','category',['Embalagens','Fretes','Taxas de cartão','Marketing','Aluguel','Serviços','Outros'],x?.category||'Outros')}${paymentFields(order,{mode:'expense'})}`,async v=>{await mutate('expense',{id:key,...(x?{version:x.version}:{}),description:v.description.trim(),amount:PM.cents(v.amount),category:v.category,payment_plan:planEditor.value()});},x?btn('Excluir despesa','expense-delete','ad-btn--danger',`data-id="${x.id}"`):'');planEditor=mountPaymentEditor(document.getElementById('ad-edit-form'),order,{mode:'expense',totalField:'amount'});}
+function editExpense(id){const x=D.data.expenses.find(r=>r.id===id),key=x?.id||uid(),order=x?expenseOrders().find(r=>r.id===id):{id:key,total:0,paid:false,items:[],customer:{name:''},created_at:nowDate()};let planEditor;editor(x?'Editar despesa':'Nova despesa',`${field('Descrição','description',x?.description||'','text','minlength="2" maxlength="300" required')}${field('Valor total da despesa (R$)','amount',x?(x.amount/100).toFixed(2):'','number','min="0.01" step="0.01" required')}${select('Categoria','category',[...new Set(['Embalagens','Fretes','Taxas de cartão','Marketing','Aluguel','Serviços','Outros',...(x?.category?[x.category]:[])])],x?.category||'Outros')}${paymentFields(order,{mode:'expense'})}`,async v=>{await mutate('expense',{id:key,...(x?{version:x.version}:{}),description:v.description.trim(),amount:PM.cents(v.amount),category:v.category,payment_plan:planEditor.value()});},x?btn('Excluir despesa','expense-delete','ad-btn--danger',`data-id="${x.id}"`):'');planEditor=mountPaymentEditor(document.getElementById('ad-edit-form'),order,{mode:'expense',totalField:'amount'});}
 function paymentTable(rows){return ledgerTable(rows);}
 
 /* DELICATA_PAYMENT_EDITOR_END */
@@ -1262,7 +1349,7 @@ document.addEventListener('click',async ev=>{
   if(action==='demo'){D.demo=true;D.token='';D.data=demoData();D.tab='overview';document.getElementById('admin-login').close();renderAdmin();openDialog(document.getElementById('admin-panel'));}
   else if(action==='reset-demo'){D.data=demoData();renderAdmin();}
   else if(action==='store'){document.getElementById('admin-panel').close();}
-  else if(action==='logout'){if(!D.demo)await request('logout');D.token='';saveSession('');D.demo=false;D.data=null;document.getElementById('admin-panel').close();toast('Você saiu do painel.');}
+  else if(action==='logout'){if(!D.demo)await request('logout');clearAdminSession();toast('Você saiu do painel.');}
   else if(action==='refresh'){b.disabled=true;await refresh();}
   else if(action==='go-orders'||action==='go-stock'){D.tab=action==='go-orders'?'orders':'stock';D.query='';if(D.tab==='orders')resetOrderFilters();renderAdmin();if(D.tab==='orders'&&!D.demo)refreshOrders().catch(error=>toast(error.message));}
   else if(action==='product-toggle'){D.showInactive=!D.showInactive;D.query='';renderAdmin();}
@@ -1274,7 +1361,7 @@ document.addEventListener('click',async ev=>{
   else if(action==='category-new')editCategory();else if(action==='category-edit')editCategory(b.dataset.name);else if(action==='category-delete')removeCategory(b.dataset.name);
   else if(action==='order-delete'){b.disabled=true;await deleteOrder(id);}
   else if(action==='orders-clear'){resetOrderFilters();renderAdmin();}
-  else if(action==='expense-delete'&&confirm('Excluir esta despesa?')){const x=D.data.expenses.find(x=>x.id===id);await mutate('expense_delete',{id,version:x.version});document.getElementById('ad-editor').close();await refresh();}
+  else if(action==='expense-delete'&&confirm('Excluir esta despesa?')){const x=D.data.expenses.find(x=>x.id===id);await mutate('expense_delete',{id,version:x.version});document.getElementById('ad-editor').close();await refreshAfterSave();}
   else if(action==='editor-close')document.getElementById('ad-editor').close();
   else if(action==='export-json'){b.disabled=true;const data=D.demo?D.data:await request('snapshot');download('delicata-dados-'+nowDate()+'.json',JSON.stringify({...data,exported_at:new Date().toISOString()},null,2),'application/json');}
   else if(action==='export-csv')exportCSV();
@@ -1283,8 +1370,8 @@ document.addEventListener('click',async ev=>{
 document.addEventListener('input',ev=>{if(ev.target.id==='ad-query'){const position=ev.target.selectionStart;D.query=ev.target.value;renderAdmin();const search=document.getElementById('ad-query');search.focus();search.setSelectionRange(position,position);}});
 document.addEventListener('change',ev=>{if(ev.target.dataset.moneyMonthInput){D[ev.target.dataset.moneyMonthInput+'Month']=ev.target.value||nowDate().slice(0,7);renderAdmin();return;}if(ev.target.dataset.moneyFilter){D[ev.target.dataset.moneyFilter+'Filter']=ev.target.value;renderAdmin();return;}if(ev.target.id==='ad-finance-status'){D.financeStatus=ev.target.value;renderAdmin();}if(ev.target.id==='ad-status'){D.status=ev.target.value;renderAdmin();}if(ev.target.id==='ad-from'||ev.target.id==='ad-to'){activeRange()[ev.target.id==='ad-from'?'from':'to']=ev.target.value;renderAdmin();}});
 document.addEventListener('submit',ev=>{
- if(ev.target.id==='ad-settings-form'){ev.preventDefault();runForm(ev.target,async(v,f)=>{await mutate('settings',{shipping:0,low_stock:Number(v.low_stock),pickup:true});});}
- if(ev.target.id==='ad-password-form'){ev.preventDefault();runForm(ev.target,async v=>{if(!confirm('Alterar a senha e encerrar todas as sessões?'))throw Error('Alteração não confirmada.');await mutate('password',v);D.token='';saveSession('');document.getElementById('admin-panel').close();openDialog(document.getElementById('admin-login'));});}
+ if(ev.target.id==='ad-settings-form'){ev.preventDefault();runForm(ev.target,async(v,f)=>{const {shipping,pickup}=D.data.settings;await mutate('settings',{shipping,pickup,low_stock:Number(v.low_stock)});});}
+ if(ev.target.id==='ad-password-form'){ev.preventDefault();runForm(ev.target,async v=>{if(!confirm('Alterar a senha e encerrar todas as sessões?'))throw Error('Alteração não confirmada.');await mutate('password',v);clearAdminSession();openDialog(document.getElementById('admin-login'));toast('Senha alterada. Entre com a nova senha.');});}
 });
 setInterval(()=>{if(!canSyncPanel())return;if(['orders','overview','finance','clients','receivables','expenses'].includes(D.tab))refreshOrders().catch(()=>{});else if(Date.now()-lastFullSync>=60000)refresh().catch(()=>{});},10000);
 
